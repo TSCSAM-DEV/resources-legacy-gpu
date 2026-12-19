@@ -41,7 +41,7 @@ question of how new its copies of those libraries are:
 | Ubuntu 25.04, 25.10, 26.04    | yes       | newer libraries than 24.04 (taken from the archive's package lists, not tested)  |
 | Ubuntu 22.04 LTS and older    | no        | libadwaita 1.1 and GTK 4.6 are older than the required 1.5 and 4.10              |
 | Debian 12 (bookworm)          | no        | libadwaita 1.2 and GTK 4.8 are too old                                           |
-| Debian 13 (trixie)            | yes       | libadwaita 1.7 and GTK 4.16 (taken from Debian's package lists, not tested)      |
+| Debian 13 (trixie)            | yes       | libadwaita 1.7 and GTK 4.18 (taken from Debian's package lists, not tested)      |
 | Linux Mint 22.x               | yes       | same package base as Ubuntu 24.04                                               |
 | Linux Mint 21.x and older     | no        | same package base as Ubuntu 22.04                                               |
 | Fedora, Arch, openSUSE        | not with this package | `.deb` packages are for Debian-based systems; build from source there |
