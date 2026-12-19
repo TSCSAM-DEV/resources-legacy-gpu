@@ -1,0 +1,16 @@
+resources-legacy-gpu (1.6.0+legacygpu1) noble; urgency=medium
+
+  * Fork of Resources 1.6.0: the sensors of NVIDIA GPUs on legacy driver
+    branches are read through the NV-CONTROL X extension whenever NVML
+    doesn't report them.
+  * NVML is also looked up as libnvidia-ml.so.1, the name distributions ship
+    it under, so NVIDIA GPUs are no longer left without any data on regular
+    installations.
+  * GPUs report each of their sensors separately now. Anything a GPU doesn't
+    report (an encoder, power draw, per-process GPU usage) is shown as "N/A"
+    instead of a made-up zero.
+  * GPUs with a single shared video engine get one combined video
+    encoder/decoder graph.
+  * Don't crash when the system clock is turned back between two samples.
+
+ -- TSCSAM-DEV <354329324+TSCSAM-DEV@users.noreply.github.com>  Sun, 20 Dec 2026 01:00:00 +0330

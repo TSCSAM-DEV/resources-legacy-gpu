@@ -27,16 +27,19 @@
       <li>Network Interfaces</li>
       <li>Storage Devices</li>
     </ul>
+    <p>
+      This is the Legacy GPU edition, a fork of nokyan’s Resources 1.6.0 that is published by TSCSAM-DEV for systems that can’t run the newest releases. It reads the sensors of every GPU the way that GPU is able to report them: NVIDIA GPUs on legacy driver branches through the NV-CONTROL X extension, and whatever a GPU doesn’t report is shown as “N/A” instead of a made-up value.
+    </p>
   </description>
-  <url type="homepage">https://github.com/nokyan/resources</url>
-  <url type="bugtracker">https://github.com/nokyan/resources/issues</url>
-  <url type="vcs-browser">https://github.com/nokyan/resources</url>
-  <url type="translate">https://github.com/nokyan/resources/tree/main/po</url>
+  <url type="homepage">https://github.com/TSCSAM-DEV/resources-legacy-gpu</url>
+  <url type="bugtracker">https://github.com/TSCSAM-DEV/resources-legacy-gpu/issues</url>
+  <url type="vcs-browser">https://github.com/TSCSAM-DEV/resources-legacy-gpu</url>
+  <url type="translate">https://github.com/TSCSAM-DEV/resources-legacy-gpu/tree/main/po</url>
   <content_rating type="oars-1.1"/>
-  <developer id="net.nokyan">
-    <name translate="no">nokyan</name>
+  <developer id="io.github.tscsam-dev">
+    <name translate="no">TSCSAM-DEV</name>
   </developer>
-  <update_contact>nokyan@tuta.io</update_contact>
+  <update_contact>354329324+TSCSAM-DEV@users.noreply.github.com</update_contact>
   <translation type="gettext">@gettext-package@</translation>
   <launchable type="desktop-id">@app-id@.desktop</launchable>
   <branding>
@@ -70,6 +73,21 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.6.0+legacygpu1" date="2026-12-20">
+      <url type="details">https://github.com/TSCSAM-DEV/resources-legacy-gpu/releases/tag/v1.6.0%2Blegacygpu1</url>
+      <description translate="no">
+        <p>
+          First release of the Legacy GPU edition, a fork of Resources 1.6.0 that runs on Ubuntu 24.04 and other systems whose libadwaita is too old for the newest releases.
+        </p>
+        <ul>
+          <li>The sensors of NVIDIA GPUs on legacy driver branches are read through the NV-CONTROL X extension whenever NVML doesn’t report them: GPU usage, clock speeds, the video engine and video memory</li>
+          <li>NVML is found on regular installations too, where it is shipped as libnvidia-ml.so.1</li>
+          <li>Every GPU reports each of its sensors on its own. Whatever it doesn’t report, be it an encoder, its power draw or per-process GPU usage, is shown as “N/A” instead of a made-up 0</li>
+          <li>GPUs with one shared video engine get a single combined video encoder/decoder graph</li>
+          <li>Fixed a crash that happened when the system clock was turned back between two samples</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.6.0" date="2024-08-23">
       <url type="details">https://github.com/nokyan/resources/releases/tag/v1.6.0</url>
       <description translate="no">

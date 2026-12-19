@@ -29,6 +29,7 @@ pub struct AmdGpu {
     pub driver: String,
     sysfs_path: PathBuf,
     first_hwmon_path: Option<PathBuf>,
+    combined_media_engine: bool,
 }
 
 impl AmdGpu {
@@ -39,13 +40,35 @@ impl AmdGpu {
         sysfs_path: PathBuf,
         first_hwmon_path: Option<PathBuf>,
     ) -> Self {
-        Self {
+        let mut gpu = Self {
             device,
             pci_slot,
             driver,
             sysfs_path,
             first_hwmon_path,
+            combined_media_engine: false,
+        };
+
+        // VCN 4 and newer have one video engine whose load the kernel reports for encoding and
+        // decoding alike, so there's no point in showing the two separately
+        let vcn_version = std::fs::read_to_string(
+            gpu.sysfs_path
+                .join("device")
+                .join("ip_discovery")
+                .join("die")
+                .join("0")
+                .join("UVD")
+                .join("0")
+                .join("major"),
+        )
+        .ok()
+        .and_then(|version| version.trim().parse::<isize>().ok());
+
+        if vcn_version.is_some_and(|version| version >= 4) {
+            gpu.combined_media_engine = true;
         }
+
+        gpu
     }
 
     pub fn read_libdrm_ids() -> Result<HashMap<(u16, u8), String>> {
@@ -131,6 +154,10 @@ impl GpuImpl for AmdGpu {
 
     fn decode_usage(&self) -> Result<isize> {
         bail!("decode usage not implemented for AMD")
+    }
+
+    fn combined_media_engine(&self) -> bool {
+        self.combined_media_engine
     }
 
     fn used_vram(&self) -> Result<isize> {

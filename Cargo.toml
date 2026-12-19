@@ -1,6 +1,6 @@
 [package]
 name = "resources"
-version = "1.6.0"
+version = "1.6.0+legacygpu1"
 authors = ["nokyan <nokyan@tuta.io>"]
 edition = "2021"
 
@@ -44,3 +44,6 @@ rust-ini = "0.21.1"
 strum = "0.26.3"
 strum_macros = "0.26.4"
 sysconf = "0.3.4"
+# Pure-Rust X11 client used to read NVIDIA's NV-CONTROL extension on GPUs whose sensors NVML
+# doesn't report; without its default features it neither links nor loads libX11 or libXNVCtrl
+x11rb = { version = "0.14.0", default-features = false }

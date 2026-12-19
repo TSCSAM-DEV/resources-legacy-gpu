@@ -1,0 +1,9 @@
+usr/bin/resources
+usr/libexec/resources/
+usr/share/applications/*.desktop
+usr/share/glib-2.0/schemas/*.gschema.xml
+usr/share/icons/hicolor/*/apps/*.svg
+usr/share/locale/*/LC_MESSAGES/*.mo
+usr/share/metainfo/*.metainfo.xml
+usr/share/polkit-1/actions/*.policy
+usr/share/resources/*.gresource

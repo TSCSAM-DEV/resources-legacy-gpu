@@ -80,6 +80,92 @@ pub enum ProcessAction {
     CONT,
 }
 
+/// A GPU engine whose load is attributed to the processes using the GPU.
+#[derive(Debug, Clone, Copy)]
+pub enum GpuEngine {
+    Graphics,
+    Encoder,
+    Decoder,
+}
+
+impl GpuEngine {
+    /// Whether a GPU reports this engine at all. GPUs without a video encoder never report
+    /// `Encoder`, for example, and GPUs on a legacy NVIDIA driver branch don't report any of
+    /// their engines.
+    #[must_use]
+    pub fn is_reported(self, stats: &GpuUsageStats) -> bool {
+        match self {
+            Self::Graphics => stats.gfx_reported,
+            Self::Encoder => stats.enc_reported,
+            Self::Decoder => stats.dec_reported,
+        }
+    }
+
+    /// The fraction of the time between `timestamp_last` and `timestamp` during which a process
+    /// has kept this engine of its GPU busy, or `None` if the GPU doesn't report the engine.
+    ///
+    /// NVIDIA reports percentages, every other driver reports the time the engine was busy.
+    pub fn fraction(
+        self,
+        stats: &GpuUsageStats,
+        old_stats: Option<&GpuUsageStats>,
+        timestamp: u64,
+        timestamp_last: u64,
+    ) -> Option<f32> {
+        let old_stats = old_stats?;
+
+        if !self.is_reported(stats) {
+            return None;
+        }
+
+        let value = match self {
+            Self::Graphics => stats.gfx,
+            Self::Encoder => stats.enc,
+            Self::Decoder => stats.dec,
+        };
+        let old_value = match self {
+            Self::Graphics => old_stats.gfx,
+            Self::Encoder => old_stats.enc,
+            Self::Decoder => old_stats.dec,
+        };
+
+        Some(if stats.nvidia {
+            value as f32 / 100.0
+        } else if old_value == 0 {
+            0.0
+        } else {
+            ((value.saturating_sub(old_value) as f32)
+                / (timestamp.saturating_sub(timestamp_last) as f32).finite_or_default())
+                / 1_000_000.0
+        })
+    }
+}
+
+/// Adds up the engine loads of processes. Processes whose GPUs don't report the engine are left
+/// out; the sum is NaN if all of the processes are like that. No processes at all means 0, like
+/// for a process that doesn't use any GPU.
+#[must_use]
+pub fn sum_fractions(fractions: impl Iterator<Item = f32>) -> f32 {
+    let mut sum = 0.0;
+    let mut any_process = false;
+    let mut any_reported = false;
+
+    for fraction in fractions {
+        any_process = true;
+
+        if fraction.is_finite() {
+            sum += fraction;
+            any_reported = true;
+        }
+    }
+
+    if any_process && !any_reported {
+        f32::NAN
+    } else {
+        sum
+    }
+}
+
 impl Process {
     /// Returns a `Vec` containing all currently running processes.
     ///
@@ -329,105 +415,84 @@ impl Process {
 
     #[must_use]
     pub fn read_speed(&self) -> Option<f64> {
-        if let (Some(read_bytes), Some(read_bytes_last)) =
+        let (Some(read_bytes), Some(read_bytes_last)) =
             (self.data.read_bytes, self.read_bytes_last)
-        {
-            if self.timestamp_last == 0 {
-                Some(0.0)
-            } else {
-                let bytes_delta = read_bytes.saturating_sub(read_bytes_last) as f64;
-                let time_delta = self.data.timestamp.saturating_sub(self.timestamp_last) as f64;
-                Some((bytes_delta / time_delta) * 1000.0)
-            }
-        } else {
-            None
+        else {
+            return None;
+        };
+
+        if self.timestamp_last == 0 {
+            return Some(0.0);
         }
+
+        // the system clock may have been turned back since the last sample, in which case the
+        // length of the interval is unknown
+        let time_delta = self.millis_since_last_sample()?;
+
+        Some(((read_bytes.saturating_sub(read_bytes_last)) as f64 / time_delta) * 1000.0)
     }
 
     #[must_use]
     pub fn write_speed(&self) -> Option<f64> {
-        if let (Some(write_bytes), Some(write_bytes_last)) =
+        let (Some(write_bytes), Some(write_bytes_last)) =
             (self.data.write_bytes, self.write_bytes_last)
-        {
-            if self.timestamp_last == 0 {
-                Some(0.0)
-            } else {
-                let bytes_delta = write_bytes.saturating_sub(write_bytes_last) as f64;
-                let time_delta = self.data.timestamp.saturating_sub(self.timestamp_last) as f64;
-                Some((bytes_delta / time_delta) * 1000.0)
-            }
-        } else {
-            None
+        else {
+            return None;
+        };
+
+        if self.timestamp_last == 0 {
+            return Some(0.0);
         }
+
+        let time_delta = self.millis_since_last_sample()?;
+
+        Some(((write_bytes.saturating_sub(write_bytes_last)) as f64 / time_delta) * 1000.0)
     }
 
+    /// The milliseconds between the last two samples of this process, or `None` if there weren't
+    /// any because the system clock was turned back in the meantime.
+    #[must_use]
+    fn millis_since_last_sample(&self) -> Option<f64> {
+        let millis = self.data.timestamp.saturating_sub(self.timestamp_last) as f64;
+
+        (millis > 0.0).then_some(millis)
+    }
+
+    /// The highest load this process puts on its GPUs, as a fraction between 0 and 1.
+    ///
+    /// NaN if none of the GPUs the process uses reports its graphics engine, which is the case
+    /// for GPUs on a legacy NVIDIA driver branch, for example. A process that doesn't use any GPU
+    /// has a usage of 0.
     #[must_use]
     pub fn gpu_usage(&self) -> f32 {
-        let mut returned_gpu_usage = 0.0;
-        for (gpu, usage) in &self.data.gpu_usage_stats {
-            if let Some(old_usage) = self.gpu_usage_stats_last.get(gpu) {
-                let this_gpu_usage = if usage.nvidia {
-                    usage.gfx as f32 / 100.0
-                } else if old_usage.gfx == 0 {
-                    0.0
-                } else {
-                    ((usage.gfx.saturating_sub(old_usage.gfx) as f32)
-                        / (self.data.timestamp.saturating_sub(self.timestamp_last) as f32)
-                            .finite_or_default())
-                        / 1_000_000.0
-                };
-
-                if this_gpu_usage > returned_gpu_usage {
-                    returned_gpu_usage = this_gpu_usage;
-                }
-            }
-        }
-
-        returned_gpu_usage
+        self.engine_usage(GpuEngine::Graphics)
     }
 
+    /// Like [`Self::gpu_usage`], but for the video encoders of the process' GPUs.
     #[must_use]
     pub fn enc_usage(&self) -> f32 {
-        let mut returned_gpu_usage = 0.0;
-        for (gpu, usage) in &self.data.gpu_usage_stats {
-            if let Some(old_usage) = self.gpu_usage_stats_last.get(gpu) {
-                let this_gpu_usage = if usage.nvidia {
-                    usage.enc as f32 / 100.0
-                } else if old_usage.enc == 0 {
-                    0.0
-                } else {
-                    ((usage.enc.saturating_sub(old_usage.enc) as f32)
-                        / (self.data.timestamp.saturating_sub(self.timestamp_last) as f32)
-                            .finite_or_default())
-                        / 1_000_000.0
-                };
-
-                if this_gpu_usage > returned_gpu_usage {
-                    returned_gpu_usage = this_gpu_usage;
-                }
-            }
-        }
-
-        returned_gpu_usage
+        self.engine_usage(GpuEngine::Encoder)
     }
 
+    /// Like [`Self::gpu_usage`], but for the video decoders of the process' GPUs.
     #[must_use]
     pub fn dec_usage(&self) -> f32 {
-        let mut returned_gpu_usage = 0.0;
-        for (gpu, usage) in &self.data.gpu_usage_stats {
-            if let Some(old_usage) = self.gpu_usage_stats_last.get(gpu) {
-                let this_gpu_usage = if usage.nvidia {
-                    usage.dec as f32 / 100.0
-                } else if old_usage.dec == 0 {
-                    0.0
-                } else {
-                    ((usage.dec.saturating_sub(old_usage.dec) as f32)
-                        / (self.data.timestamp.saturating_sub(self.timestamp_last) as f32)
-                            .finite_or_default())
-                        / 1_000_000.0
-                };
+        self.engine_usage(GpuEngine::Decoder)
+    }
 
-                if this_gpu_usage > returned_gpu_usage {
+    /// The highest load this process puts on `engine` among all of its GPUs that report the
+    /// engine. NaN if none of them does.
+    #[must_use]
+    fn engine_usage(&self, engine: GpuEngine) -> f32 {
+        let mut returned_gpu_usage = f32::NAN;
+
+        for (gpu, usage) in &self.data.gpu_usage_stats {
+            let old_usage = self.gpu_usage_stats_last.get(gpu);
+
+            if let Some(this_gpu_usage) =
+                engine.fraction(usage, old_usage, self.data.timestamp, self.timestamp_last)
+            {
+                if returned_gpu_usage.is_nan() || this_gpu_usage > returned_gpu_usage {
                     returned_gpu_usage = this_gpu_usage;
                 }
             }
@@ -436,13 +501,16 @@ impl Process {
         returned_gpu_usage
     }
 
+    /// How many bytes of memory this process occupies on its GPUs, or `None` if none of them
+    /// reports its memory usage per process.
     #[must_use]
-    pub fn gpu_mem_usage(&self) -> u64 {
+    pub fn gpu_mem_usage(&self) -> Option<u64> {
         self.data
             .gpu_usage_stats
             .values()
+            .filter(|stats| stats.mem_reported)
             .map(|stats| stats.mem)
-            .sum()
+            .reduce(u64::saturating_add)
     }
 
     #[must_use]
@@ -467,5 +535,143 @@ impl Process {
         } else {
             Some(cmdline.replace('\0', " "))
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use process_data::ProcessData;
+
+    use super::*;
+
+    fn stats(value: u64, reported: bool, nvidia: bool) -> GpuUsageStats {
+        GpuUsageStats {
+            gfx: value,
+            mem: value,
+            enc: value,
+            dec: value,
+            gfx_reported: reported,
+            enc_reported: reported,
+            dec_reported: reported,
+            mem_reported: reported,
+            nvidia,
+        }
+    }
+
+    #[test]
+    fn gpu_memory_is_only_summed_up_for_gpus_that_report_it() {
+        let mut data = ProcessData::default();
+
+        // no GPU at all: a process that doesn't use any
+        assert_eq!(Process::from_process_data(data.clone()).gpu_mem_usage(), None);
+
+        // a GPU that doesn't report its memory per process
+        data.gpu_usage_stats.insert(PciSlot::default(), stats(50, false, true));
+        assert_eq!(Process::from_process_data(data.clone()).gpu_mem_usage(), None);
+
+        // ...and one that does
+        data.gpu_usage_stats.insert(PciSlot::new(0, 1, 0, 0), stats(100, true, false));
+        assert_eq!(Process::from_process_data(data.clone()).gpu_mem_usage(), Some(100));
+
+        // a second one that does, because of a second GPU or only a second file descriptor
+        data.gpu_usage_stats.insert(PciSlot::new(0, 2, 0, 0), stats(20, true, false));
+        assert_eq!(Process::from_process_data(data).gpu_mem_usage(), Some(120));
+    }
+
+    #[test]
+    fn engines_the_gpu_doesnt_report_have_no_fraction() {
+        let new = stats(50, false, false);
+        let old = stats(0, false, false);
+
+        assert_eq!(
+            GpuEngine::Graphics.fraction(&new, Some(&old), 2_000, 1_000),
+            None
+        );
+    }
+
+    #[test]
+    fn engines_without_a_previous_sample_have_no_fraction() {
+        let new = stats(50, true, false);
+
+        assert_eq!(GpuEngine::Graphics.fraction(&new, None, 2_000, 1_000), None);
+    }
+
+    #[test]
+    fn nvidia_percentages_are_taken_as_they_are() {
+        let new = stats(37, true, true);
+        let old = stats(0, true, true);
+
+        assert_eq!(GpuEngine::Encoder.fraction(&new, Some(&old), 0, 0), Some(0.37));
+    }
+
+    #[test]
+    fn busy_nanoseconds_become_a_fraction_of_the_elapsed_time() {
+        // the engine was busy for 500 ms of the 1000 ms between the two samples
+        let new = stats(1_500_000_000, true, false);
+        let old = stats(1_000_000_000, true, false);
+        assert_eq!(
+            GpuEngine::Decoder.fraction(&new, Some(&old), 3_000, 2_000),
+            Some(0.5)
+        );
+
+        // an engine that hadn't been used at the previous sample reads 0 for the interval
+        let old = stats(0, true, false);
+        assert_eq!(
+            GpuEngine::Decoder.fraction(&new, Some(&old), 3_000, 2_000),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn summing_fractions_leaves_out_unreported_engines() {
+        assert_eq!(sum_fractions([0.25, f32::NAN, 0.5].into_iter()), 0.75);
+        assert!(sum_fractions([f32::NAN, f32::NAN].into_iter()).is_nan());
+        assert_eq!(sum_fractions(std::iter::empty()), 0.0);
+    }
+
+    /// A process whose previous sample was `read_bytes_last` bytes at `timestamp_last` and whose
+    /// current sample is `read_bytes` bytes at `timestamp`.
+    fn process_with_samples(
+        timestamp_last: u64,
+        read_bytes_last: Option<u64>,
+        timestamp: u64,
+        read_bytes: Option<u64>,
+    ) -> Process {
+        let data = ProcessData {
+            timestamp,
+            read_bytes,
+            ..Default::default()
+        };
+
+        let mut process = Process::from_process_data(data);
+        process.timestamp_last = timestamp_last;
+        process.read_bytes_last = read_bytes_last;
+        process
+    }
+
+    #[test]
+    fn speeds_are_bytes_per_second() {
+        // 2000 bytes in 1000 ms
+        let process = process_with_samples(5_000, Some(1_000), 6_000, Some(3_000));
+        assert_eq!(process.read_speed(), Some(2_000.0));
+
+        // the very first sample of a process
+        let process = process_with_samples(0, Some(0), 6_000, Some(3_000));
+        assert_eq!(process.read_speed(), Some(0.0));
+
+        // I/O statistics aren't available for every process
+        let process = process_with_samples(5_000, None, 6_000, None);
+        assert_eq!(process.read_speed(), None);
+    }
+
+    #[test]
+    fn speeds_are_undeterminable_if_the_clock_was_turned_back() {
+        // the system clock was set back by a second between the two samples
+        let process = process_with_samples(5_000, Some(1_000), 4_000, Some(2_000));
+        assert_eq!(process.read_speed(), None);
+
+        // the clock was set to the very same time again
+        let process = process_with_samples(5_000, Some(1_000), 5_000, Some(2_000));
+        assert_eq!(process.read_speed(), None);
     }
 }

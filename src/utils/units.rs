@@ -1,7 +1,7 @@
 use strum::IntoEnumIterator;
 use strum_macros::{Display, EnumIter, EnumString};
 
-use crate::i18n::i18n_f;
+use crate::i18n::{i18n, i18n_f};
 
 use super::settings::{Base, TemperatureUnit, SETTINGS};
 
@@ -70,6 +70,17 @@ pub fn convert_storage(bytes: f64, integer: bool) -> String {
     match SETTINGS.base() {
         Base::Decimal => convert_storage_decimal(bytes, integer),
         Base::Binary => convert_storage_binary(bytes, integer),
+    }
+}
+
+/// Formats a fraction as a percentage. Fractions that couldn't be determined (NaN, see
+/// [`crate::utils::process::Process::gpu_usage`]) and the -1 list entries store them as become
+/// "N/A".
+pub fn convert_fraction(fraction: f32) -> String {
+    if fraction.is_nan() || fraction < 0.0 {
+        i18n("N/A")
+    } else {
+        format!("{:.1} %", fraction * 100.0)
     }
 }
 
@@ -294,4 +305,22 @@ pub fn convert_energy(watthours: f64, integer: bool) -> String {
             Prefix::Quetta => i18n_f("{} QWh", &[&format!("{number:.2}")]),
         }
     }
+}
+
+#[cfg(test)]
+mod test {
+    use super::convert_fraction;
+
+    #[test]
+    fn fractions_become_percentages() {
+        assert_eq!(convert_fraction(0.1234), "12.3\u{202f}%");
+        assert_eq!(convert_fraction(0.0), "0.0\u{202f}%");
+    }
+
+    #[test]
+    fn undeterminable_fractions_become_na() {
+        assert_eq!(convert_fraction(f32::NAN), "N/A");
+        assert_eq!(convert_fraction(-1.0), "N/A");
+    }
+
 }

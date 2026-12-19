@@ -1,6 +1,7 @@
 mod amd;
 mod intel;
 mod nvidia;
+mod nvctrl;
 mod other;
 
 use anyhow::{bail, Context, Result};
@@ -91,6 +92,14 @@ impl GpuData {
     }
 }
 
+/// The larger of two optional fractions, or `None` if there is none.
+pub fn max_fraction(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Gpu {
     Amd(AmdGpu),
@@ -124,6 +133,13 @@ pub trait GpuImpl {
     fn vram_frequency(&self) -> Result<f64>;
     fn power_cap(&self) -> Result<f64>;
     fn power_cap_max(&self) -> Result<f64>;
+
+    /// Whether this GPU has one shared video engine for encoding and decoding instead of two
+    /// separate ones, in which case there is no way to tell the two apart: `encode_usage` then
+    /// reports the load of the shared engine and `decode_usage` nothing.
+    fn combined_media_engine(&self) -> bool {
+        false
+    }
 
     fn read_sysfs_int<P: AsRef<Path> + std::marker::Send>(&self, file: P) -> Result<isize> {
         let path = self.sysfs_path().join(file);
@@ -209,7 +225,19 @@ impl Gpu {
     /// the GPUs in the system
     pub fn get_gpus() -> Result<Vec<Gpu>> {
         let mut gpu_vec: Vec<Gpu> = Vec::new();
-        for entry in glob("/sys/class/drm/card?")?.flatten() {
+        for entry in glob("/sys/class/drm/card[0-9]*")?.flatten() {
+            // `card?` would miss cards with two-digit numbers, but the wider pattern also matches
+            // the connectors of a card, so only keep entries whose name is "card" plus digits
+            let is_card = entry
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix("card"))
+                .is_some_and(|number| !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit()));
+
+            if !is_card {
+                continue;
+            }
+
             if let Ok(gpu) = Self::from_sysfs_path(entry) {
                 gpu_vec.push(gpu);
             }
@@ -459,6 +487,49 @@ impl Gpu {
             Gpu::Nvidia(gpu) => gpu.power_cap_max(),
             Gpu::Intel(gpu) => gpu.power_cap_max(),
             Gpu::Other(gpu) => gpu.power_cap_max(),
+        }
+    }
+
+    pub fn combined_media_engine(&self) -> bool {
+        match self {
+            Gpu::Amd(gpu) => gpu.combined_media_engine(),
+            Gpu::Nvidia(gpu) => gpu.combined_media_engine(),
+            Gpu::Intel(gpu) => gpu.combined_media_engine(),
+            Gpu::Other(gpu) => gpu.combined_media_engine(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn max_fraction_of_two_optional_values() {
+        assert_eq!(max_fraction(Some(0.25), Some(0.75)), Some(0.75));
+        assert_eq!(max_fraction(Some(0.25), None), Some(0.25));
+        assert_eq!(max_fraction(None, Some(0.25)), Some(0.25));
+        assert_eq!(max_fraction(None, None), None);
+    }
+
+    /// Reads every GPU of the machine this test runs on and prints which interface each of its
+    /// sensors comes from. Run with `cargo test --lib utils::gpu -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "reads the GPUs of the machine it runs on"]
+    fn read_all_gpus() {
+        pretty_env_logger::formatted_builder()
+            .filter_level(log::LevelFilter::Debug)
+            .try_init()
+            .ok();
+
+        for gpu in Gpu::get_gpus().unwrap() {
+            println!(
+                "=== {} ({}, shared video engine: {}) ===",
+                gpu.name().unwrap_or_else(|_| "<unknown name>".into()),
+                gpu.pci_slot(),
+                gpu.combined_media_engine()
+            );
+            println!("{:#?}", GpuData::new(&gpu));
         }
     }
 }

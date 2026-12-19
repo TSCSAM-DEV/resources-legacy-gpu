@@ -23,7 +23,7 @@ use crate::ui::window::{Action, MainWindow};
 use crate::utils::app::AppsContext;
 use crate::utils::process::ProcessAction;
 use crate::utils::settings::SETTINGS;
-use crate::utils::units::{convert_speed, convert_storage, format_time};
+use crate::utils::units::{convert_fraction, convert_speed, convert_storage, format_time};
 use crate::utils::NUM_CPUS;
 
 use self::process_entry::ProcessEntry;
@@ -1412,7 +1412,7 @@ impl ResProcesses {
                 item.property_expression("item")
                     .chain_property::<ProcessEntry>("gpu_usage")
                     .chain_closure::<String>(closure!(|_: Option<Object>, gpu_usage: f32| {
-                        format!("{:.1} %", gpu_usage * 100.0)
+                        convert_fraction(gpu_usage)
                     }))
                     .bind(&row, "text", Widget::NONE);
 
@@ -1472,7 +1472,7 @@ impl ResProcesses {
                 item.property_expression("item")
                     .chain_property::<ProcessEntry>("enc_usage")
                     .chain_closure::<String>(closure!(|_: Option<Object>, enc_usage: f32| {
-                        format!("{:.1} %", enc_usage * 100.0)
+                        convert_fraction(enc_usage)
                     }))
                     .bind(&row, "text", Widget::NONE);
 
@@ -1532,7 +1532,7 @@ impl ResProcesses {
                 item.property_expression("item")
                     .chain_property::<ProcessEntry>("dec_usage")
                     .chain_closure::<String>(closure!(|_: Option<Object>, dec_usage: f32| {
-                        format!("{:.1} %", dec_usage * 100.0)
+                        convert_fraction(dec_usage)
                     }))
                     .bind(&row, "text", Widget::NONE);
 
@@ -1590,8 +1590,12 @@ impl ResProcesses {
                 item.set_child(Some(&row));
                 item.property_expression("item")
                     .chain_property::<ProcessEntry>("gpu_mem_usage")
-                    .chain_closure::<String>(closure!(|_: Option<Object>, gpu_mem: u64| {
-                        convert_storage(gpu_mem as f64, false)
+                    .chain_closure::<String>(closure!(|_: Option<Object>, gpu_mem: i64| {
+                        if gpu_mem < 0 {
+                            i18n("N/A")
+                        } else {
+                            convert_storage(gpu_mem as f64, false)
+                        }
                     }))
                     .bind(&row, "text", Widget::NONE);
 

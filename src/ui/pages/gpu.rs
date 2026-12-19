@@ -5,7 +5,7 @@ use crate::config::PROFILE;
 use crate::i18n::{i18n, i18n_f};
 use crate::utils::gpu::{Gpu, GpuData};
 use crate::utils::units::{convert_frequency, convert_power, convert_storage, convert_temperature};
-use crate::utils::{pci, FiniteOr};
+use crate::utils::FiniteOr;
 
 pub const TAB_ID_PREFIX: &str = "gpu";
 
@@ -274,9 +274,9 @@ impl ResGPU {
 
         imp.driver_used.set_subtitle(&gpu.driver());
 
-        if gpu.get_vendor().map(pci::Vendor::vid).unwrap_or_default()
-            == crate::utils::gpu::VID_INTEL
-        {
+        // GPUs with a single shared video engine (Intel GPUs, AMD GPUs with VCN 4 or newer, NVIDIA
+        // GPUs on a legacy driver branch) have one combined graph instead of two separate ones
+        if gpu.combined_media_engine() {
             imp.encode_decode_combined_usage.set_visible(true);
             imp.encode_decode_usage.set_visible(false);
         } else {
@@ -319,7 +319,8 @@ impl ResGPU {
             .push_data_point(usage_fraction.unwrap_or(0.0));
         imp.gpu_usage.graph().set_visible(usage_fraction.is_some());
 
-        // encode_fraction could be the combined usage of encoder and decoder for intel GPUs
+        // encode_fraction is the load of the shared video engine for GPUs with a combined media
+        // engine, in which case the combined graph is shown instead of the two separate ones
         if let Some(encode_fraction) = encode_fraction {
             imp.encode_decode_usage
                 .start_graph()
@@ -327,6 +328,9 @@ impl ResGPU {
             imp.encode_decode_usage
                 .set_start_subtitle(&format!("{} %", (encode_fraction * 100.0).round()));
 
+            imp.encode_decode_combined_usage
+                .graph()
+                .set_visible(true);
             imp.encode_decode_combined_usage
                 .graph()
                 .push_data_point(*encode_fraction);
@@ -351,14 +355,14 @@ impl ResGPU {
             imp.encode_decode_usage.set_end_subtitle(&i18n("N/A"));
         }
 
-        // only turn enc and dec graphs invisible if both of them are None, otherwise only one of them might show a
-        // graph and that'd look odd
+        // only show a graph for an engine that is actually reported; a flat line next to "N/A"
+        // would suggest a measured 0 %
         imp.encode_decode_usage
             .start_graph()
-            .set_visible(encode_fraction.is_some() || decode_fraction.is_some());
+            .set_visible(encode_fraction.is_some());
         imp.encode_decode_usage
             .end_graph()
-            .set_visible(encode_fraction.is_some() || decode_fraction.is_some());
+            .set_visible(decode_fraction.is_some());
 
         let used_vram_fraction =
             if let (Some(total_vram), Some(used_vram)) = (total_vram, used_vram) {

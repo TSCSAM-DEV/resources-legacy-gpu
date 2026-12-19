@@ -1,0 +1,18 @@
+#!/usr/bin/make -f
+
+# Ubuntu 24.04 ships a Rust toolchain that is new enough for this project only as the versioned
+# packages rustc-1.85 and cargo-1.85, which don't put themselves into PATH. Everywhere else the
+# plain rustc and cargo are new enough and nothing changes.
+RUST_BIN_DIRS := $(sort $(wildcard /usr/lib/rust-[0-9]*/bin))
+export PATH := $(if $(RUST_BIN_DIRS),$(lastword $(RUST_BIN_DIRS)):,)$(PATH)
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	dh_auto_configure -- -Dprofile=default
+
+# With a single binary package debhelper would install straight into debian/resources-legacy-gpu,
+# where dh_install doesn't look for the files listed in debian/resources-legacy-gpu.install.
+override_dh_auto_install:
+	dh_auto_install --destdir=debian/tmp

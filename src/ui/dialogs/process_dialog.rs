@@ -4,7 +4,9 @@ use gtk::glib;
 use crate::config::PROFILE;
 use crate::i18n::i18n;
 use crate::ui::pages::processes::process_entry::ProcessEntry;
-use crate::utils::units::{convert_speed, convert_storage, format_time};
+use crate::utils::units::{
+    convert_fraction, convert_speed, convert_storage, format_time,
+};
 
 mod imp {
 
@@ -178,16 +180,22 @@ impl ResProcessDialog {
         }
 
         imp.gpu_usage
-            .set_subtitle(&format!("{:.1} %", process.gpu_usage() * 100.0));
+            .set_subtitle(&convert_fraction(process.gpu_usage()));
 
-        imp.vram_usage
-            .set_subtitle(&convert_storage(process.gpu_mem_usage() as f64, false));
+        // GPU memory usage is -1 if the GPU doesn't report it per process
+        let gpu_mem_usage = process.gpu_mem_usage();
+
+        imp.vram_usage.set_subtitle(&if gpu_mem_usage < 0 {
+            i18n("N/A")
+        } else {
+            convert_storage(gpu_mem_usage as f64, false)
+        });
 
         imp.encoder_usage
-            .set_subtitle(&format!("{:.1} %", process.enc_usage() * 100.0));
+            .set_subtitle(&convert_fraction(process.enc_usage()));
 
         imp.decoder_usage
-            .set_subtitle(&format!("{:.1} %", process.dec_usage() * 100.0));
+            .set_subtitle(&convert_fraction(process.dec_usage()));
 
         imp.total_cpu_time
             .set_subtitle(&format_time(process.total_cpu_time()));

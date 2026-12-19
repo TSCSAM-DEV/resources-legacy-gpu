@@ -11,15 +11,14 @@ use gtk::{
     glib::GString,
 };
 use log::{debug, info};
-use process_data::{pci_slot::PciSlot, Containerization, ProcessData};
+use process_data::{pci_slot::PciSlot, Containerization, GpuUsageStats, ProcessData};
 use regex::Regex;
 
 use crate::i18n::i18n;
 
 use super::{
     boot_time,
-    process::{Process, ProcessAction},
-    FiniteOr,
+    process::{sum_fractions, GpuEngine, Process, ProcessAction},
 };
 
 // This contains executable names that are blacklisted from being recognized as applications
@@ -161,6 +160,34 @@ static MESSAGE_LOCALES: LazyLock<Vec<String>> = LazyLock::new(|| {
 pub struct AppsContext {
     apps: HashMap<Option<String>, App>,
     processes: HashMap<i32, Process>,
+    /// The engines that at least one process has reported for a GPU so far. A GPU that has
+    /// reported an engine keeps doing so, which is how a load of 0 is told apart from a GPU that
+    /// doesn't have the engine in the first place.
+    reported_engines: HashMap<PciSlot, Engines>,
+}
+
+/// The engines a GPU has reported to at least one process through DRM's fdinfo.
+#[derive(Debug, Clone, Copy, Default)]
+struct Engines {
+    graphics: bool,
+    encoder: bool,
+    decoder: bool,
+}
+
+impl Engines {
+    fn report(&mut self, stats: &GpuUsageStats) {
+        self.graphics |= stats.gfx_reported;
+        self.encoder |= stats.enc_reported;
+        self.decoder |= stats.dec_reported;
+    }
+
+    fn is_reported(&self, engine: GpuEngine) -> bool {
+        match engine {
+            GpuEngine::Graphics => self.graphics,
+            GpuEngine::Encoder => self.encoder,
+            GpuEngine::Decoder => self.decoder,
+        }
+    }
 }
 
 /// Represents an application installed on the system. It doesn't
@@ -443,24 +470,34 @@ impl App {
         )
     }
 
+    /// The summed GPU usage of this app's processes, NaN if none of their GPUs reports its
+    /// graphics engine, see [`Process::gpu_usage`].
     #[must_use]
     pub fn gpu_usage(&self, apps: &AppsContext) -> f32 {
-        self.processes_iter(apps).map(Process::gpu_usage).sum()
+        sum_fractions(self.processes_iter(apps).map(Process::gpu_usage))
     }
 
+    /// The summed video encoder usage of this app's processes, NaN if none of their GPUs has a
+    /// video encoder.
     #[must_use]
     pub fn enc_usage(&self, apps: &AppsContext) -> f32 {
-        self.processes_iter(apps).map(Process::enc_usage).sum()
+        sum_fractions(self.processes_iter(apps).map(Process::enc_usage))
     }
 
+    /// The summed video decoder usage of this app's processes, NaN if none of their GPUs has a
+    /// video decoder.
     #[must_use]
     pub fn dec_usage(&self, apps: &AppsContext) -> f32 {
-        self.processes_iter(apps).map(Process::dec_usage).sum()
+        sum_fractions(self.processes_iter(apps).map(Process::dec_usage))
     }
 
+    /// The GPU memory this app's processes occupy, `None` if none of their GPUs reports its
+    /// memory usage per process.
     #[must_use]
-    pub fn gpu_mem_usage(&self, apps: &AppsContext) -> u64 {
-        self.processes_iter(apps).map(Process::gpu_mem_usage).sum()
+    pub fn gpu_mem_usage(&self, apps: &AppsContext) -> Option<u64> {
+        self.processes_iter(apps)
+            .filter_map(Process::gpu_mem_usage)
+            .reduce(u64::saturating_add)
     }
 
     #[must_use]
@@ -509,121 +546,53 @@ impl AppsContext {
         AppsContext {
             apps,
             processes: HashMap::new(),
+            reported_engines: HashMap::new(),
         }
     }
 
-    pub fn gpu_fraction(&self, pci_slot: PciSlot) -> f32 {
-        self.processes_iter()
-            .map(|process| {
-                (
-                    &process.data.gpu_usage_stats,
-                    &process.gpu_usage_stats_last,
-                    process.data.timestamp,
-                    process.timestamp_last,
-                )
-            })
-            .map(|(new, old, timestamp, timestamp_last)| {
-                (
-                    new.get(&pci_slot),
-                    old.get(&pci_slot),
-                    timestamp,
-                    timestamp_last,
-                )
-            })
-            .filter_map(|(new, old, timestamp, timestamp_last)| match (new, old) {
-                (Some(new), Some(old)) => Some((new, old, timestamp, timestamp_last)),
-                _ => None,
-            })
-            .map(|(new, old, timestamp, timestamp_last)| {
-                if new.nvidia {
-                    new.gfx as f32 / 100.0
-                } else if old.gfx == 0 {
-                    0.0
-                } else {
-                    ((new.gfx.saturating_sub(old.gfx) as f32)
-                        / (timestamp.saturating_sub(timestamp_last) as f32))
-                        .finite_or_default()
-                        / 1_000_000.0
-                }
-            })
-            .sum::<f32>()
-            .clamp(0.0, 1.0)
+    /// The fraction of the time since the last refresh during which this GPU's graphics engine
+    /// was busy, summed over all processes that use the GPU.
+    ///
+    /// Only DRM drivers report their engines per process (through fdinfo), so this is not
+    /// available for NVIDIA GPUs. It is also `None` if no process has ever reported the engine
+    /// for this GPU, which means that the GPU doesn't have it.
+    pub fn gpu_fraction(&self, pci_slot: PciSlot) -> Option<f32> {
+        self.engine_fraction(pci_slot, GpuEngine::Graphics)
     }
 
-    pub fn encoder_fraction(&self, pci_slot: PciSlot) -> f32 {
-        self.processes_iter()
-            .map(|process| {
-                (
-                    &process.data.gpu_usage_stats,
-                    &process.gpu_usage_stats_last,
-                    process.data.timestamp,
-                    process.timestamp_last,
-                )
-            })
-            .map(|(new, old, timestamp, timestamp_last)| {
-                (
-                    new.get(&pci_slot),
-                    old.get(&pci_slot),
-                    timestamp,
-                    timestamp_last,
-                )
-            })
-            .filter_map(|(new, old, timestamp, timestamp_last)| match (new, old) {
-                (Some(new), Some(old)) => Some((new, old, timestamp, timestamp_last)),
-                _ => None,
-            })
-            .map(|(new, old, timestamp, timestamp_last)| {
-                if new.nvidia {
-                    new.enc as f32 / 100.0
-                } else if old.enc == 0 {
-                    0.0
-                } else {
-                    ((new.enc.saturating_sub(old.enc) as f32)
-                        / (timestamp.saturating_sub(timestamp_last) as f32))
-                        .finite_or_default()
-                        / 1_000_000.0
-                }
-            })
-            .sum::<f32>()
-            .clamp(0.0, 1.0)
+    /// Like [`Self::gpu_fraction`], but for the GPU's video encoder.
+    pub fn encoder_fraction(&self, pci_slot: PciSlot) -> Option<f32> {
+        self.engine_fraction(pci_slot, GpuEngine::Encoder)
     }
 
-    pub fn decoder_fraction(&self, pci_slot: PciSlot) -> f32 {
-        self.processes_iter()
-            .map(|process| {
-                (
-                    &process.data.gpu_usage_stats,
-                    &process.gpu_usage_stats_last,
-                    process.data.timestamp,
-                    process.timestamp_last,
-                )
-            })
-            .map(|(new, old, timestamp, timestamp_last)| {
-                (
-                    new.get(&pci_slot),
-                    old.get(&pci_slot),
-                    timestamp,
-                    timestamp_last,
-                )
-            })
-            .filter_map(|(new, old, timestamp, timestamp_last)| match (new, old) {
-                (Some(new), Some(old)) => Some((new, old, timestamp, timestamp_last)),
-                _ => None,
-            })
-            .map(|(new, old, timestamp, timestamp_last)| {
-                if new.nvidia {
-                    new.dec as f32 / 100.0
-                } else if old.dec == 0 {
-                    0.0
-                } else {
-                    ((new.dec.saturating_sub(old.dec) as f32)
-                        / (timestamp.saturating_sub(timestamp_last) as f32))
-                        .finite_or_default()
-                        / 1_000_000.0
-                }
-            })
-            .sum::<f32>()
-            .clamp(0.0, 1.0)
+    /// Like [`Self::gpu_fraction`], but for the GPU's video decoder.
+    pub fn decoder_fraction(&self, pci_slot: PciSlot) -> Option<f32> {
+        self.engine_fraction(pci_slot, GpuEngine::Decoder)
+    }
+
+    fn engine_fraction(&self, pci_slot: PciSlot, engine: GpuEngine) -> Option<f32> {
+        let mut sum = 0.0;
+        let mut reported = false;
+
+        for process in self.processes_iter() {
+            let stats = process.data.gpu_usage_stats.get(&pci_slot);
+            let old_stats = process.gpu_usage_stats_last.get(&pci_slot);
+
+            if let Some(fraction) =
+                engine.fraction(stats?, old_stats, process.data.timestamp, process.timestamp_last)
+            {
+                sum += fraction;
+                reported = true;
+            }
+        }
+
+        let reported = reported
+            || self
+                .reported_engines
+                .get(&pci_slot)
+                .is_some_and(|engines| engines.is_reported(engine));
+
+        reported.then(|| sum.clamp(0.0, 1.0))
     }
 
     fn app_associated_with_process(&self, process: &Process) -> Option<String> {
@@ -742,6 +711,15 @@ impl AppsContext {
 
         for process_data in new_process_data {
             updated_processes.insert(process_data.pid);
+
+            // remember which engines exist on which GPUs, see `reported_engines`
+            for (pci_slot, stats) in &process_data.gpu_usage_stats {
+                self.reported_engines
+                    .entry(*pci_slot)
+                    .or_default()
+                    .report(stats);
+            }
+
             // refresh our old processes
             if let Some(old_process) = self.processes.get_mut(&process_data.pid) {
                 old_process.cpu_time_last = old_process

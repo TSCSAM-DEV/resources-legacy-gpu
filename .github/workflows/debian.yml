@@ -1,0 +1,97 @@
+name: Debian packages
+
+# Builds the .deb packages on every push and pull request, and publishes them to a GitHub
+# Release whenever a tag named "v<version>" is pushed. The version has to be the one in
+# debian/changelog, meson.build and Cargo.toml.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: debian-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Package for ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+
+      - name: Install the build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential debhelper meson ninja-build pkg-config libglib2.0-dev \
+            libgtk-4-dev libadwaita-1-dev gettext desktop-file-utils appstream \
+            rustc-1.85 cargo-1.85
+
+      - name: Build the package
+        run: |
+          export PATH="/usr/lib/rust-1.85/bin:$PATH"
+          dpkg-buildpackage -us -uc -b
+
+      - name: Collect the package
+        run: |
+          mkdir -p dist
+          mv ../resources-legacy-gpu_*.deb dist/
+          ls -l dist
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download the packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Check that the packages match the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for arch in amd64 arm64; do
+            test -e "dist/resources-legacy-gpu_${version}_${arch}.deb" || {
+              echo "dist/resources-legacy-gpu_${version}_${arch}.deb is missing: the tag doesn't match the version in debian/changelog"
+              exit 1
+            }
+          done
+
+      - name: Write the checksums
+        run: cd dist && sha256sum ./*.deb > SHA256SUMS
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.deb
+            dist/SHA256SUMS
+          generate_release_notes: true

@@ -6,7 +6,7 @@ use process_data::Containerization;
 
 use crate::{
     i18n::i18n,
-    utils::{process::Process, TICK_RATE},
+    utils::{process::Process, FiniteOr, TICK_RATE},
 };
 
 mod imp {
@@ -67,7 +67,7 @@ mod imp {
         dec_usage: Cell<f32>,
 
         #[property(get, set)]
-        gpu_mem_usage: Cell<u64>,
+        gpu_mem_usage: Cell<i64>, // will be -1 if the GPU doesn't report its memory usage per process
 
         #[property(get, set)]
         total_cpu_time: Cell<f64>,
@@ -239,10 +239,12 @@ impl ProcessEntry {
                 .write_bytes
                 .map_or(-1, |write_total| write_total as i64),
         );
-        self.set_gpu_usage(process.gpu_usage());
-        self.set_enc_usage(process.enc_usage());
-        self.set_dec_usage(process.dec_usage());
-        self.set_gpu_mem_usage(process.gpu_mem_usage());
+        // engine loads that couldn't be determined are stored as -1 and displayed as "N/A": the
+        // property can't hold the NaN they are passed around as
+        self.set_gpu_usage(process.gpu_usage().finite_or(-1.0));
+        self.set_enc_usage(process.enc_usage().finite_or(-1.0));
+        self.set_dec_usage(process.dec_usage().finite_or(-1.0));
+        self.set_gpu_mem_usage(process.gpu_mem_usage().map_or(-1, |bytes| bytes as i64));
         self.set_user_cpu_time((process.data.user_cpu_time as f64) / (*TICK_RATE as f64));
         self.set_system_cpu_time((process.data.system_cpu_time as f64) / (*TICK_RATE as f64));
         self.set_total_cpu_time(self.user_cpu_time() + self.system_cpu_time());

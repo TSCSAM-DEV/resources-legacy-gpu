@@ -1,0 +1,54 @@
+Source: resources-legacy-gpu
+Section: utils
+Priority: optional
+Maintainer: TSCSAM-DEV <354329324+TSCSAM-DEV@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13),
+ meson (>= 0.59.0),
+ ninja-build,
+ pkg-config,
+ libglib2.0-dev (>= 2.66),
+ libgtk-4-dev (>= 4.10.0),
+ libadwaita-1-dev (>= 1.5.0),
+ gettext,
+ desktop-file-utils <!nocheck>,
+ appstream <!nocheck>,
+ rustc (>= 1.85) | rustc-1.85,
+ cargo (>= 1.85) | cargo-1.85
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/TSCSAM-DEV/resources-legacy-gpu
+Vcs-Browser: https://github.com/TSCSAM-DEV/resources-legacy-gpu
+Vcs-Git: https://github.com/TSCSAM-DEV/resources-legacy-gpu.git
+
+Package: resources-legacy-gpu
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Recommends: hwdata,
+ libdrm-common,
+ pkexec | policykit-1,
+ dmidecode
+Conflicts: resources
+Replaces: resources
+Provides: resources
+Description: Keep an eye on system resources, with full support for legacy NVIDIA GPUs
+ Resources lets you check the utilization of your system resources and control
+ your running processes and apps. It is designed to be user-friendly and to feel
+ right at home on a modern desktop by using GNOME's libadwaita. It shows the CPU,
+ memory, GPUs, network interfaces, drives and batteries of a system as well as
+ its processes and apps.
+ .
+ This is a fork of Resources 1.6.0 that reads the sensors of every GPU the way
+ that GPU is able to report them:
+ .
+  * NVIDIA GPUs on legacy driver branches (Fermi and others) don't report
+    utilization, clocks or the video engine through NVML. They are read through
+    the NV-CONTROL X extension instead, the interface nvidia-settings uses. No
+    NVIDIA library besides the driver's own NVML is needed for that.
+  * NVML is looked up under the name distributions ship it under, not only the
+    one that Flatpak runtimes and development setups have.
+  * Wherever a GPU doesn't report something, be it an encoder, per-process
+    memory or power draw, "N/A" is shown instead of a made-up value.
+ .
+ GPUs with one shared video engine (Intel GPUs, AMD GPUs with VCN 4 or newer
+ and NVIDIA GPUs on legacy drivers) get a single combined video encoder/decoder
+ graph instead of two.

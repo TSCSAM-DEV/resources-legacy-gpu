@@ -21,7 +21,7 @@ use crate::utils::app::AppsContext;
 use crate::utils::battery::{Battery, BatteryData};
 use crate::utils::cpu::{self, CpuData};
 use crate::utils::drive::{Drive, DriveData};
-use crate::utils::gpu::{Gpu, GpuData};
+use crate::utils::gpu::{max_fraction, Gpu, GpuData};
 use crate::utils::memory::MemoryData;
 use crate::utils::network::{NetworkData, NetworkInterface};
 use crate::utils::process::{Process, ProcessAction};
@@ -485,22 +485,37 @@ impl MainWindow {
          *  Gpu
          */
         let gpu_pages = imp.gpu_pages.borrow();
-        for ((_, page), mut gpu_data) in gpu_pages.values().zip(gpu_data) {
+        for ((gpu, page), mut gpu_data) in gpu_pages.values().zip(gpu_data) {
             let page = page.content().and_downcast::<ResGPU>().unwrap();
 
             if !gpu_data.nvidia {
-                // for non-NVIDIA GPUs, we prefer getting the fractions from the processes because they represent the
-                // average usage during now and the last refresh, while gpu_busy_percent is a snapshot of the current
-                // usage, which might not be what we want
-
+                // Non-NVIDIA GPUs only expose their engines per process, through DRM's fdinfo. Those fractions are the
+                // average load since the last refresh, which is preferable to the snapshot gpu_busy_percent provides, but
+                // only GPUs that actually have an engine report it: if no process has ever reported an engine, the GPU
+                // doesn't have it and it stays "N/A" instead of being displayed as a made-up 0 %.
                 let processes_gpu_fraction = apps_context.gpu_fraction(gpu_data.pci_slot);
-                gpu_data.usage_fraction = Some(processes_gpu_fraction.into());
+                gpu_data.usage_fraction =
+                    max_fraction(gpu_data.usage_fraction, processes_gpu_fraction.map(f64::from));
 
-                let processes_encode_fraction = apps_context.encoder_fraction(gpu_data.pci_slot);
-                gpu_data.encode_fraction = Some(processes_encode_fraction.into());
+                let processes_encode_fraction =
+                    apps_context.encoder_fraction(gpu_data.pci_slot).map(f64::from);
+                let processes_decode_fraction =
+                    apps_context.decoder_fraction(gpu_data.pci_slot).map(f64::from);
 
-                let processes_decode_fraction = apps_context.decoder_fraction(gpu_data.pci_slot);
-                gpu_data.decode_fraction = Some(processes_decode_fraction.into());
+                if gpu.combined_media_engine() {
+                    // the GPU has a single shared video engine, so there is no telling encoding and decoding apart:
+                    // whichever of the two counters is higher is shown as combined video encoder/decoder usage
+                    let media_engine_fraction =
+                        max_fraction(processes_encode_fraction, processes_decode_fraction);
+                    gpu_data.encode_fraction =
+                        max_fraction(gpu_data.encode_fraction, media_engine_fraction);
+                    gpu_data.decode_fraction = None;
+                } else {
+                    gpu_data.encode_fraction =
+                        max_fraction(gpu_data.encode_fraction, processes_encode_fraction);
+                    gpu_data.decode_fraction =
+                        max_fraction(gpu_data.decode_fraction, processes_decode_fraction);
+                }
             }
 
             page.refresh_page(&gpu_data);

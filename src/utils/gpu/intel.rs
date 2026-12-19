@@ -72,6 +72,12 @@ impl GpuImpl for IntelGpu {
         bail!("decode usage not implemented for Intel")
     }
 
+    /// The kernel reports the load of Intel's video engine as a single `drm-engine-video`
+    /// counter, no matter whether it is encoding or decoding.
+    fn combined_media_engine(&self) -> bool {
+        true
+    }
+
     fn used_vram(&self) -> Result<isize> {
         self.drm_used_vram()
     }

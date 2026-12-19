@@ -12,6 +12,7 @@ use pci_slot::PciSlot;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::linux::fs::MetadataExt;
@@ -77,7 +78,29 @@ static RE_DRM_ENGINE_RENDER: Lazy<Regex> =
 static RE_DRM_ENGINE_VIDEO: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"drm-engine-video:\s*(\d+) ns").unwrap());
 
-static NVML: Lazy<Result<Nvml, NvmlError>> = Lazy::new(Nvml::init);
+/// The names NVML is shipped under. `Nvml::init()` only looks for the first one, which exists in
+/// development setups and Flatpak runtimes; distributions put the versioned `libnvidia-ml.so.1`
+/// into the library path instead, where every other program finds it.
+const NVML_LIBRARIES: [&str; 2] = ["libnvidia-ml.so", "libnvidia-ml.so.1"];
+
+/// Connects to NVML, trying every name it is shipped under.
+pub fn init_nvml() -> Result<Nvml, NvmlError> {
+    let mut library_not_found = None;
+
+    for library in NVML_LIBRARIES {
+        match Nvml::builder().lib_path(OsStr::new(library)).init() {
+            Ok(nvml) => return Ok(nvml),
+            // a library that can't be found is only the answer if no other name works
+            Err(error @ NvmlError::LibloadingError(_)) => library_not_found = Some(error),
+            // the library was found, so trying another name won't help
+            Err(error) => return Err(error),
+        }
+    }
+
+    Err(library_not_found.unwrap())
+}
+
+static NVML: Lazy<Result<Nvml, NvmlError>> = Lazy::new(init_nvml);
 
 static NVML_DEVICES: Lazy<Vec<(PciSlot, Device)>> = Lazy::new(|| {
     if let Ok(nvml) = NVML.as_ref() {
@@ -95,6 +118,45 @@ static NVML_DEVICES: Lazy<Vec<(PciSlot, Device)>> = Lazy::new(|| {
     } else {
         Vec::new()
     }
+});
+
+/// Which of a GPU's engines report their load to processes, and whether its memory usage is
+/// reported per process at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct GpuCapabilities {
+    graphics: bool,
+    encoder: bool,
+    decoder: bool,
+    memory: bool,
+}
+
+/// What NVML is able to report for each NVIDIA GPU. GPUs that are stuck on a legacy driver branch
+/// report none of it: NVML answers the corresponding queries with `NVML_ERROR_NOT_SUPPORTED`.
+static NVML_CAPABILITIES: Lazy<HashMap<PciSlot, GpuCapabilities>> = Lazy::new(|| {
+    let mut capabilities = HashMap::new();
+
+    if let Ok(nvml) = NVML.as_ref() {
+        let device_count = nvml.device_count().unwrap_or(0);
+        for i in 0..device_count {
+            if let Ok(gpu) = nvml.device_by_index(i) {
+                if let Ok(pci_slot) = gpu.pci_info().map(|pci_info| pci_info.bus_id) {
+                    if let Ok(pci_slot) = PciSlot::from_str(&pci_slot) {
+                        capabilities.insert(
+                            pci_slot,
+                            GpuCapabilities {
+                                graphics: gpu.utilization_rates().is_ok(),
+                                encoder: gpu.encoder_utilization().is_ok(),
+                                decoder: gpu.decoder_utilization().is_ok(),
+                                memory: gpu.running_graphics_processes().is_ok(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    capabilities
 });
 
 static NVIDIA_PROCESSES_STATS: Lazy<RwLock<HashMap<PciSlot, Vec<ProcessUtilizationSample>>>> =
@@ -128,12 +190,21 @@ pub enum Containerization {
 /// are irrelevant, nvidia bool is set to true)
 ///
 /// Intel: enc and dec are not separated, both are accumulated in enc, also mem is always going to be 0
+///
+/// Not every GPU has every engine, which is what the `*_reported` fields are for: a GPU without a
+/// video encoder, for example, never reports `enc`, in which case the value of `enc` is
+/// meaningless and must not be displayed as usage. The same goes for the memory usage of GPUs
+/// that don't report it per process.
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize, Copy)]
 pub struct GpuUsageStats {
     pub gfx: u64,
     pub mem: u64,
     pub enc: u64,
     pub dec: u64,
+    pub gfx_reported: bool,
+    pub enc_reported: bool,
+    pub dec_reported: bool,
+    pub mem_reported: bool,
     pub nvidia: bool,
 }
 
@@ -437,6 +508,11 @@ impl ProcessData {
                         if stats.1.mem > existing_value.mem {
                             existing_value.mem = stats.1.mem;
                         }
+                        // an engine counts as reported if any of the file descriptors has it
+                        existing_value.gfx_reported |= stats.1.gfx_reported;
+                        existing_value.enc_reported |= stats.1.enc_reported;
+                        existing_value.dec_reported |= stats.1.dec_reported;
+                        existing_value.mem_reported |= stats.1.mem_reported;
                     })
                     .or_insert(stats.1);
             }
@@ -464,63 +540,28 @@ impl ProcessData {
             .and_then(|capture| capture.as_str().parse::<i64>().ok());
 
         if let (Some(pci_slot), Some(client_id)) = (pci_slot, client_id) {
-            let gfx = RE_DRM_ENGINE_GFX // amd
-                .captures(&content)
-                .and_then(|captures| captures.get(1))
-                .and_then(|capture| capture.as_str().parse::<u64>().ok())
-                .or_else(|| {
-                    // intel
-                    RE_DRM_ENGINE_RENDER
-                        .captures(&content)
-                        .and_then(|captures| captures.get(1))
-                        .and_then(|capture| capture.as_str().parse::<u64>().ok())
-                })
-                .unwrap_or_default();
+            // AMD reports its graphics engine as "gfx", Intel as "render"; AMD's video engine is
+            // split into "enc" and "dec", while Intel reports it as the single "video"
+            let (gfx, gfx_reported) = Self::reported_counter(&content, &[&RE_DRM_ENGINE_GFX, &RE_DRM_ENGINE_RENDER]);
+            let compute = Self::reported_counter(&content, &[&RE_DRM_ENGINE_COMPUTE]).0;
+            let (enc, enc_reported) = Self::reported_counter(&content, &[&RE_DRM_ENGINE_ENC, &RE_DRM_ENGINE_VIDEO]);
+            let (dec, dec_reported) = Self::reported_counter(&content, &[&RE_DRM_ENGINE_DEC]);
 
-            let compute = RE_DRM_ENGINE_COMPUTE
-                .captures(&content)
-                .and_then(|captures| captures.get(1))
-                .and_then(|capture| capture.as_str().parse::<u64>().ok())
-                .unwrap_or_default();
-
-            let enc = RE_DRM_ENGINE_ENC // amd
-                .captures(&content)
-                .and_then(|captures| captures.get(1))
-                .and_then(|capture| capture.as_str().parse::<u64>().ok())
-                .or_else(|| {
-                    // intel
-                    RE_DRM_ENGINE_VIDEO
-                        .captures(&content)
-                        .and_then(|captures| captures.get(1))
-                        .and_then(|capture| capture.as_str().parse::<u64>().ok())
-                })
-                .unwrap_or_default();
-
-            let dec = RE_DRM_ENGINE_DEC
-                .captures(&content)
-                .and_then(|captures| captures.get(1))
-                .and_then(|capture| capture.as_str().parse::<u64>().ok())
-                .unwrap_or_default();
-
-            let vram = RE_DRM_MEMORY_VRAM
-                .captures(&content)
-                .and_then(|captures| captures.get(1))
-                .and_then(|capture| capture.as_str().parse::<u64>().ok())
-                .unwrap_or_default()
-                * 1024;
-
-            let gtt = RE_DRM_MEMORY_GTT
-                .captures(&content)
-                .and_then(|captures| captures.get(1))
-                .and_then(|capture| capture.as_str().parse::<u64>().ok())
-                .unwrap_or_default()
-                * 1024;
+            // the memory counters are in KiB
+            let (vram, vram_reported) = Self::reported_counter(&content, &[&RE_DRM_MEMORY_VRAM]);
+            let (gtt, gtt_reported) = Self::reported_counter(&content, &[&RE_DRM_MEMORY_GTT]);
 
             let stats = GpuUsageStats {
-                gfx: gfx + compute,
-                mem: vram.saturating_add(gtt),
+                gfx: gfx.saturating_add(compute),
+                mem: vram
+                    .saturating_mul(1024)
+                    .saturating_add(gtt.saturating_mul(1024)),
                 enc,
                 dec,
+                gfx_reported,
+                enc_reported,
+                dec_reported,
+                mem_reported: vram_reported || gtt_reported,
                 nvidia: false,
             };
 
@@ -528,6 +569,22 @@ impl ProcessData {
         }
 
         bail!("unable to find gpu information in this fdinfo");
+    }
+
+    /// Returns the value of a counter in an fdinfo file and whether the kernel reported the
+    /// counter at all. The latter is `false` for engines the GPU doesn't have, for example.
+    fn reported_counter(content: &str, regexes: &[&Regex]) -> (u64, bool) {
+        for regex in regexes {
+            if let Some(nanoseconds) = regex
+                .captures(content)
+                .and_then(|captures| captures.get(1))
+                .and_then(|capture| capture.as_str().parse::<u64>().ok())
+            {
+                return (nanoseconds, true);
+            }
+        }
+
+        (0, false)
     }
 
     fn nvidia_gpu_stats_all(pid: i32) -> BTreeMap<PciSlot, GpuUsageStats> {
@@ -566,11 +623,22 @@ impl ProcessData {
             })
             .sum();
 
+        // only what NVML supports for this GPU is reported; none of it is supported on legacy
+        // driver branches
+        let capabilities = NVML_CAPABILITIES
+            .get(&pci_slot)
+            .copied()
+            .unwrap_or_default();
+
         let gpu_stats = GpuUsageStats {
             gfx: this_process_stats.unwrap_or_default().0 as u64,
             mem: this_process_mem_stats,
             enc: this_process_stats.unwrap_or_default().1 as u64,
             dec: this_process_stats.unwrap_or_default().2 as u64,
+            gfx_reported: capabilities.graphics,
+            enc_reported: capabilities.encoder,
+            dec_reported: capabilities.decoder,
+            mem_reported: capabilities.memory,
             nvidia: true,
         };
         Ok(gpu_stats)

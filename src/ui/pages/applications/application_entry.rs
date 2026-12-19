@@ -3,7 +3,10 @@ use process_data::Containerization;
 
 use crate::{
     i18n::i18n,
-    utils::app::{App, AppsContext},
+    utils::{
+        app::{App, AppsContext},
+        FiniteOr,
+    },
 };
 
 mod imp {
@@ -64,7 +67,7 @@ mod imp {
         dec_usage: Cell<f32>,
 
         #[property(get, set)]
-        gpu_mem_usage: Cell<u64>,
+        gpu_mem_usage: Cell<i64>, // will be -1 if the GPU doesn't report its memory usage per process
 
         #[property(get = Self::running_since, set = Self::set_running_since)]
         running_since: Cell<Option<glib::GString>>,
@@ -199,10 +202,15 @@ impl ApplicationEntry {
         self.set_read_total(app.read_total(apps_context));
         self.set_write_speed(app.write_speed(apps_context));
         self.set_write_total(app.write_total(apps_context));
-        self.set_gpu_usage(app.gpu_usage(apps_context));
-        self.set_enc_usage(app.enc_usage(apps_context));
-        self.set_dec_usage(app.dec_usage(apps_context));
-        self.set_gpu_mem_usage(app.gpu_mem_usage(apps_context));
+        // engine loads that couldn't be determined are stored as -1 and displayed as "N/A": the
+        // property can't hold the NaN they are passed around as
+        self.set_gpu_usage(app.gpu_usage(apps_context).finite_or(-1.0));
+        self.set_enc_usage(app.enc_usage(apps_context).finite_or(-1.0));
+        self.set_dec_usage(app.dec_usage(apps_context).finite_or(-1.0));
+        self.set_gpu_mem_usage(
+            app.gpu_mem_usage(apps_context)
+                .map_or(-1, |bytes| bytes as i64),
+        );
         self.set_running_processes(app.running_processes() as u32);
     }
 }

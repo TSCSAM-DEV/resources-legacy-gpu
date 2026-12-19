@@ -85,9 +85,11 @@ fn parse_pci_ids() -> Result<BTreeMap<u16, Vendor>> {
     // first check if we can use flatpak's FS to get to the (probably newer) host's pci.ids file
     //
     // if that doesn't work, we're either not on flatpak or we're not allowed to see the host's pci.ids for some reason,
-    // so try to either access flatpak's own (probably older) pci.ids or the host's if we're not on flatpak
+    // so try to either access flatpak's own (probably older) pci.ids or the host's if we're not on flatpak, where the
+    // file lives in a different place depending on the distribution
     let file = std::fs::File::open("/run/host/usr/share/hwdata/pci.ids")
-        .or_else(|_| std::fs::File::open("/usr/share/hwdata/pci.ids"))?;
+        .or_else(|_| std::fs::File::open("/usr/share/hwdata/pci.ids"))
+        .or_else(|_| std::fs::File::open("/usr/share/misc/pci.ids"))?;
 
     let reader = std::io::BufReader::new(file);
 
