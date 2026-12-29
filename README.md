@@ -1,3 +1,16 @@
+<div align="center">
+
+[![Telegram](https://img.shields.io/badge/TELEGRAM-@TSCSAM-2CA5E0?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/TSCSAM)
+[![YouTube](https://img.shields.io/badge/YOUTUBE-@TSCSAM-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@TSCSAM)
+[![Instagram](https://img.shields.io/badge/INSTAGRAM-@TSCSAM.DEV-E4405F?style=for-the-badge&logo=instagram&logoColor=white)](https://www.instagram.com/tscsam.dev)
+[![Website](https://img.shields.io/badge/WEBSITE-DIGITKEY.ONLINE-0B7285?style=for-the-badge&logo=googlechrome&logoColor=white)](https://digitkey.online)
+
+⭐ اگر این پروژه به کارتان آمد، با یک ستاره در گیت‌هاب و انتشار آن در حد توانتان از ما حمایت کنید. برای آموزش، پشتیبانی فارسی و اطلاع از نسخه‌های تازه، ما را در تلگرام و یوتیوب دنبال کنید.
+
+</div>
+
+---
+
 # Resources – Legacy GPU edition
 
 Resources is a monitor for your system resources and processes, written in Rust using GTK 4 and
